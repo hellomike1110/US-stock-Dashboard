@@ -1,0 +1,24 @@
+# Environment & secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Local SQLite database & exports
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/exports/
+
+# Local macOS desktop shortcut bundle
+assets/*.app/
+assets/*.icns
+
+# OS
+.DS_Store
