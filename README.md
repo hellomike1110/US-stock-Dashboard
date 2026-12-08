@@ -1,6 +1,6 @@
-# Personal US Stock Research & Trading System
+# Personal US Stock Research Dashboard （For Entry Investor）
 
-个人美股投资研究与交易辅助系统（本地 Mac 运行，只读行情与复盘工具，不连接任何券商下单接口）。
+入门美股投资研究看板（本地 Mac 运行，只读行情与复盘工具，不连接任何券商下单接口）。
 
 ## 本地启动方式（macOS）
 
