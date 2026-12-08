@@ -136,7 +136,6 @@ def _chart_ma_horizontal(ma_dict: dict, close_price: float) -> go.Figure:
 def _chart_rsi_horizontal(rsi_val: float | None, rsi_prev: float | None, rsi_delta: float | None) -> go.Figure:
     val = float(rsi_val) if rsi_val is not None else 50.0
     color = "#DC2626" if val >= 70 else ("#16A34A" if val <= 30 else "#2563EB")
-    zone_txt = "超买" if val >= 70 else ("超卖" if val <= 30 else "中性")
     delta_txt = f" ({rsi_delta:+.2f})" if rsi_delta is not None else ""
 
     fig = go.Figure()
@@ -151,7 +150,7 @@ def _chart_rsi_horizontal(rsi_val: float | None, rsi_prev: float | None, rsi_del
             orientation="h",
             width=0.45,
             marker_color=color,
-            text=[f"  {val:.2f}{delta_txt} · {zone_txt}"],
+            text=[f"  {val:.2f}{delta_txt}"],
             textposition="outside",
             textfont=dict(size=11, color="#111827"),
             hovertemplate="今日 RSI(14): %{x:.2f}<extra></extra>",
@@ -392,9 +391,9 @@ def _explain_ma(ma: dict, close: float) -> str:
     below = [k for k, v in valid if close < v]
     ma5, ma20 = ma.get("MA5"), ma.get("MA20")
     if len(above) == len(valid):
-        status = "股价站在全部 5 条均线上方，属于典型的「多头强势排列」，各周期持股者普遍盈利，均线向下形成层层托底。"
+        status = "股价站在全部 5 条均线上方，各周期均线依次排列在价格下方。"
     elif len(below) == len(valid):
-        status = "股价跌破全部 5 条均线，属于「空头弱势排列」，上方每一条均线都会成为反弹时的解套抛压。"
+        status = "股价跌破全部 5 条均线，各周期均线依次排列在价格上方，反弹时需逐一收复。"
     elif ma20 is not None and close >= ma20 and ma5 is not None and close < ma5:
         status = f"股价仍站在中期生命线 MA20（${ma20:.2f}）上方，大方向偏多，但短线跌破了 5 日线（${ma5:.2f}），说明上涨途中出现小幅回调，短期需看能否重新站回 5 日线。"
     elif ma20 is not None and close < ma20:
@@ -410,17 +409,13 @@ def _explain_rsi(rs: dict) -> str:
     if val is None:
         return "💡 <b>怎么看 RSI？</b> 暂无足够历史数据计算 RSI(14)。"
     if val >= 70:
-        zone = f"当前 RSI 为 <b>{val:.1f}（超买区）</b>，说明近期涨得太急、市场情绪偏热，随时可能出现获利回吐，不宜盲目追高。"
+        zone = f"当前 RSI 为 <b>{val:.1f}</b>，位于 70 以上。该区间历史上既出现过继续上行，也出现过回落，方向需结合价格结构与成交量确认。"
     elif val <= 30:
-        zone = f"当前 RSI 为 <b>{val:.1f}（超卖区）</b>，说明短期跌得过猛、恐慌情绪较重，容易出现技术性反弹，但需配合企稳信号。"
-    elif val >= 55:
-        zone = f"当前 RSI 为 <b>{val:.1f}（偏强中性区）</b>，说明买方力量仍占上风，且尚未进入过热警戒区（70 以上）。"
-    elif val <= 45:
-        zone = f"当前 RSI 为 <b>{val:.1f}（偏弱中性区）</b>，说明近期卖盘略占优势，市场买气不足。"
+        zone = f"当前 RSI 为 <b>{val:.1f}</b>，位于 30 以下。该区间历史上既出现过继续下行，也出现过反弹，需等待价格确认。"
     else:
-        zone = f"当前 RSI 为 <b>{val:.1f}（平衡中性区）</b>，多空双方情绪相对均衡。"
-    trend_txt = f"较前日变化 <b>{delta:+.2f}</b>（{'情绪降温' if delta < 0 else '情绪升温'}）。"
-    return f"💡 <b>怎么看 RSI？</b> RSI 是衡量买卖情绪冷热的「温度计」（&gt;70 过热、&lt;30 过冷）。{zone}{trend_txt}"
+        zone = f"当前 RSI 为 <b>{val:.1f}</b>，位于 30–70 区间。"
+    trend_txt = f"较前日变化 <b>{delta:+.2f}</b>。"
+    return f"💡 <b>怎么看 RSI？</b> RSI 是 0–100 的动量读数，统计最近 14 个交易日涨跌幅度的相对强弱。{zone}{trend_txt}"
 
 
 def _explain_bollinger(bb: dict, close: float) -> str:
@@ -449,16 +444,16 @@ def _explain_macd(mc: dict) -> str:
         return "💡 <b>怎么看 MACD？</b> 暂无足够数据计算 MACD。"
     if dif > dea and hist > 0:
         if delta >= 0:
-            desc = "目前处于多头区（DIF &gt; DEA）且红柱继续拉长，说明上涨「加速度」仍在增强。"
+            desc = "DIF 在 DEA 上方，柱体为正且较前日扩大，上行动能在增强。"
         else:
-            desc = f"目前仍处于多头区（DIF &gt; DEA），但动能柱较前日缩短（变化 {delta:+.3f}），说明上涨动力有所放缓，处于多头里的短期休整。"
+            desc = f"DIF 仍在 DEA 上方，柱体为正但较前日收窄（变化 {delta:+.3f}），上行动能在减弱。"
     elif dif < dea and hist < 0:
         if delta <= 0:
-            desc = "目前处于空头区（DIF &lt; DEA）且绿柱继续拉长，说明下跌动能尚未衰竭，切忌盲目抢反弹。"
+            desc = "DIF 在 DEA 下方，柱体为负且较前日扩大，下行动能在增强。"
         else:
-            desc = f"目前仍在空头区，但绿柱较前日收窄（变化 {delta:+.3f}），说明下杀力度正在减弱，有企稳苗头。"
+            desc = f"DIF 仍在 DEA 下方，柱体为负但较前日收窄（变化 {delta:+.3f}），下行动能在减弱。"
     else:
-        desc = f"当前 MACD 状态为「{mc.get('status', '')}」，正处于多空动能转换的临界点。"
+        desc = f"当前 DIF 与 DEA 接近交叉（状态「{mc.get('status', '')}」），动能方向尚未确立。"
     return f"💡 <b>怎么看 MACD？</b> MACD 衡量趋势的「加速度」（柱体变长=加速，变短=减速）。{desc}"
 
 
@@ -542,7 +537,7 @@ def _render_next_day_beginner_guide(
         ma_action = (
             "若明天能守住 MA5，说明短线节奏极强；"
             if close >= ma5
-            else f"若明天能重新收复 MA5（${ma5:.2f}），说明短线回调结束；若继续回踩，只要不破 MA20（${ma20:.2f}），中期多头格局就还没有坏。"
+            else f"若明天能重新收复 MA5（${ma5:.2f}），说明短线回调结束；若继续回踩，MA20（${ma20:.2f}）是中期结构的分界。"
         )
         cards_html.append(
             f'<div class="watch-card" style="border-left-color:#2563EB">'
@@ -781,7 +776,14 @@ def render_daily_report_section(
         )
 
         if evs_all:
-            for e in evs_all:
+            _evs_major = [e for e in evs_all if e["importance"] >= 4]
+            _evs_minor = [e for e in evs_all if e["importance"] < 4]
+            show_minor = st.toggle(
+                f"显示常规数据事件（★3，共 {len(_evs_minor)} 条）",
+                value=False,
+                help="★4–5 为核心事件（财报 / 监管审批 / 美联储 / 通胀 / 非农），默认全部展示。",
+            )
+            for e in (_evs_major + (_evs_minor if show_minor else [])):
                 hot_cls = "ev-card-hot" if e["importance"] >= 4 else ""
                 stars = "★" * e["importance"]
                 type_badge = (
@@ -839,7 +841,7 @@ def render_daily_report_section(
             with h1:
                 refresh = st.button("🔄 刷新并翻译最新新闻（近 7 天）", width="stretch", key=f"{key_prefix}_refresh_news")
             with h2:
-                st.caption("来源：Alpaca News（只读）· 自动翻译为中文并提炼 ≤150 字概要")
+                st.caption("来源：Tavily 全网新闻 + Alpaca News（只读）· 自动翻译为中文并提炼 ≤150 字概要")
 
             if refresh:
                 with st.spinner("正在拉取最新新闻并翻译为中文..."):

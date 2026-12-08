@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from urllib.parse import urlparse
 
 import requests
 
@@ -100,56 +103,147 @@ def _ensure_zh_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE market_news ADD COLUMN summary_zh TEXT DEFAULT ''")
 
 
-def fetch_news(symbol: str, days: int = 7, limit: int = 20) -> list[dict]:
-    cfg = get_config()
-    if not cfg.alpaca_api_key or not cfg.alpaca_api_secret:
-        raise AlpacaNewsError("ALPACA_API_KEY / ALPACA_API_SECRET 未配置。")
-
-    start = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    params = {
-        "symbols": symbol,
-        "start": start,
-        "limit": limit,
-        "sort": "desc",
-        "exclude_contentless": "true",
-        "include_content": "true",
-    }
+def _parse_any_date_to_utc_iso(raw_date: str) -> str:
+    if not raw_date:
+        return ""
+    s = raw_date.strip()
     try:
-        resp = requests.get(
-            f"{ALPACA_MARKET_DATA_BASE_URL}{NEWS_PATH}",
-            params=params,
-            headers={
-                "APCA-API-KEY-ID": cfg.alpaca_api_key,
-                "APCA-API-SECRET-KEY": cfg.alpaca_api_secret,
+        dt = parsedate_to_datetime(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except Exception:
+        pass
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except Exception:
+        return ""
+
+
+def fetch_tavily_news(symbol: str, days: int = 7, limit: int = 12) -> list[dict]:
+    """Fetch breaking financial news from Tavily News Search API."""
+    cfg = get_config()
+    if not cfg.tavily_api_key:
+        return []
+
+    sym = symbol.strip().upper()
+    query_map = {
+        "TSLA": "Tesla TSLA stock breaking news price move",
+        "NVDA": "NVIDIA NVDA stock breaking news",
+        "SPY": "S&P 500 SPY US stock market news",
+    }
+    query = query_map.get(sym, f"{sym} US stock breaking news")
+
+    try:
+        resp = requests.post(
+            "https://api.tavily.com/search",
+            json={
+                "api_key": cfg.tavily_api_key,
+                "query": query,
+                "topic": "news",
+                "days": max(1, min(days, 14)),
+                "max_results": limit,
             },
             timeout=20,
         )
-    except requests.RequestException as exc:
-        raise AlpacaNewsError(f"新闻网络请求失败: {exc}") from exc
+    except requests.RequestException:
+        return []
 
     if resp.status_code != 200:
-        raise AlpacaNewsError(f"新闻接口返回 {resp.status_code}: {resp.text[:200]}")
+        return []
 
-    items = resp.json().get("news", []) or []
-    out = []
-    for it in items:
-        raw_headline = _clean_text(it.get("headline", ""))
-        raw_summary = _clean_text(it.get("summary", "") or "")
-        if not raw_summary:
-            raw_content = _clean_text(it.get("content", "") or "")
-            raw_summary = raw_content[:420]
+    out: list[dict] = []
+    for it in resp.json().get("results", []) or []:
+        title = _clean_text(it.get("title", ""))
+        url = (it.get("url") or "").strip()
+        pub_iso = _parse_any_date_to_utc_iso(it.get("published_date", ""))
+        content = _clean_text(it.get("content", "") or "")
+        # Skip generic topic landing pages without a real headline or publish date
+        if not title or len(title) < 12 or not pub_iso or not url:
+            continue
+        domain = urlparse(url).netloc.replace("www.", "") or "tavily"
+        ext_id = "tavily_" + hashlib.md5(url.encode("utf-8")).hexdigest()[:16]
         out.append(
             {
-                "id": str(it.get("id")),
-                "headline": raw_headline,
-                "summary": raw_summary,
-                "source": it.get("source", ""),
-                "url": it.get("url", ""),
-                "published_at": it.get("created_at", ""),
-                "symbols": it.get("symbols", []),
+                "id": ext_id,
+                "headline": title,
+                "summary": content[:420],
+                "source": f"{domain} (Tavily)",
+                "url": url,
+                "published_at": pub_iso,
+                "symbols": [sym],
             }
         )
     return out
+
+
+def fetch_news(symbol: str, days: int = 7, limit: int = 20) -> list[dict]:
+    """Fetch combined breaking news from Tavily (broad web) + Alpaca News (wire)."""
+    cfg = get_config()
+    combined: list[dict] = []
+    seen_urls: set[str] = set()
+
+    # 1. Tavily breaking news (captures Reuters, CNBC, IBD, Bloomberg, etc.)
+    for it in fetch_tavily_news(symbol, days=days, limit=min(12, limit)):
+        if it["url"] not in seen_urls:
+            seen_urls.add(it["url"])
+            combined.append(it)
+
+    # 2. Alpaca News wire (fiscal.ai / benzinga)
+    if cfg.alpaca_api_key and cfg.alpaca_api_secret:
+        start = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        params = {
+            "symbols": symbol,
+            "start": start,
+            "limit": limit,
+            "sort": "desc",
+            "exclude_contentless": "true",
+            "include_content": "true",
+        }
+        try:
+            resp = requests.get(
+                f"{ALPACA_MARKET_DATA_BASE_URL}{NEWS_PATH}",
+                params=params,
+                headers={
+                    "APCA-API-KEY-ID": cfg.alpaca_api_key,
+                    "APCA-API-SECRET-KEY": cfg.alpaca_api_secret,
+                },
+                timeout=20,
+            )
+            if resp.status_code == 200:
+                for it in resp.json().get("news", []) or []:
+                    url = (it.get("url") or "").strip()
+                    if url and url in seen_urls:
+                        continue
+                    if url:
+                        seen_urls.add(url)
+                    raw_headline = _clean_text(it.get("headline", ""))
+                    raw_summary = _clean_text(it.get("summary", "") or "")
+                    if not raw_summary:
+                        raw_summary = _clean_text(it.get("content", "") or "")[:420]
+                    combined.append(
+                        {
+                            "id": str(it.get("id")),
+                            "headline": raw_headline,
+                            "summary": raw_summary,
+                            "source": it.get("source", ""),
+                            "url": url,
+                            "published_at": it.get("created_at", ""),
+                            "symbols": it.get("symbols", []),
+                        }
+                    )
+        except requests.RequestException:
+            if not combined:
+                raise AlpacaNewsError("新闻网络请求失败。")
+
+    if not combined and not (cfg.alpaca_api_key or cfg.tavily_api_key):
+        raise AlpacaNewsError("ALPACA_API_KEY 与 TAVILY_API_KEY 均未配置。")
+
+    combined.sort(key=lambda x: x.get("published_at", ""), reverse=True)
+    return combined[:limit]
 
 
 def save_news(db_path, symbol: str, items: list[dict], translate: bool = True) -> int:
