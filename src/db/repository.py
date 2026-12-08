@@ -268,6 +268,29 @@ class MarketRepository:
             rows = conn.execute(sql, params).fetchall()
             return [dict(r) for r in rows]
 
+    def get_last_sync_utc(self, symbol: str, data_type: str = "ohlcv") -> str | None:
+        """Return latest successful sync UTC ISO timestamp for cooldown checks."""
+        sym = symbol.upper()
+        with get_connection(self.db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT MAX(created_at_utc) AS ts
+                FROM fetch_logs
+                WHERE symbol = ? AND data_type = ? AND status = 'OK'
+                """,
+                (sym, data_type),
+            ).fetchone()
+            if row and row["ts"]:
+                return str(row["ts"])
+            if data_type == "ohlcv":
+                row2 = conn.execute(
+                    "SELECT MAX(fetched_at_utc) AS ts FROM ohlcv_bars WHERE symbol = ?",
+                    (sym,),
+                ).fetchone()
+                if row2 and row2["ts"]:
+                    return str(row2["ts"])
+        return None
+
     # --- Daily Reports ---
     def save_daily_report(
         self,

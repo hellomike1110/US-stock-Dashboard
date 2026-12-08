@@ -327,6 +327,20 @@ def translate_missing_news(db_path, symbol: str, limit: int = 20) -> int:
         conn.close()
 
 
+def get_last_news_fetch_utc(db_path, symbol: str) -> str | None:
+    """Return latest UTC ISO timestamp when news for symbol was fetched."""
+    conn = sqlite3.connect(str(db_path))
+    try:
+        _ensure_zh_columns(conn)
+        row = conn.execute(
+            "SELECT MAX(fetched_at_utc) FROM market_news WHERE symbol=?",
+            (symbol.upper(),),
+        ).fetchone()
+        return str(row[0]) if row and row[0] else None
+    finally:
+        conn.close()
+
+
 def cached_news(db_path, symbol: str, limit: int = 20) -> list[dict]:
     conn = sqlite3.connect(str(db_path))
     try:

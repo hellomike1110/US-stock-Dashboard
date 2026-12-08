@@ -852,7 +852,7 @@ def render_daily_report_section(
                     except AlpacaNewsError as exc:
                         st.warning(f"新闻拉取失败：{exc}")
         else:
-            st.caption("来源：Alpaca News（只读缓存）· 已翻译为中文并提炼 ≤150 字概要")
+            st.caption("来源：Tavily 全网新闻 + Alpaca News（只读缓存，每 2 小时自动保鲜）· 已翻译为中文并提炼 ≤150 字概要")
 
         news = cached_news(config.db_path, symbol, limit=20)
         if not read_only_visitor and news and any(not x.get("headline_zh") for x in news):

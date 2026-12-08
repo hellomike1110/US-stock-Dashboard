@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pandas as pd
 import streamlit as st
 
@@ -22,7 +24,11 @@ from daily_report_section import render_daily_report_section
 from src.analytics.indicators import compute_indicators
 from src.analytics.technical_rules import detect_support_resistance
 from src.config import SUPPORTED_TIMEFRAMES, WORKBENCH_TIMEFRAMES
-from src.providers.alpaca_news import cached_news, fetch_news, save_news
+from src.providers.alpaca_news import (
+    fetch_news,
+    get_last_news_fetch_utc,
+    save_news,
+)
 from src.providers.sync_service import sync_symbol_timeframes
 from src.utils.share_tunnel import (
     get_active_tunnel,
@@ -30,7 +36,20 @@ from src.utils.share_tunnel import (
     start_public_tunnel,
     stop_public_tunnel,
 )
-from src.utils.time_utils import format_dual_tz, format_et_short
+from src.utils.time_utils import format_dual_tz, format_et_short, parse_iso_utc
+
+MARKET_REFRESH_COOLDOWN_MIN = 30
+NEWS_REFRESH_COOLDOWN_MIN = 120
+
+
+def _is_stale(last_utc_iso: str | None, cooldown_minutes: int) -> bool:
+    if not last_utc_iso:
+        return True
+    try:
+        last_dt = parse_iso_utc(last_utc_iso)
+        return (datetime.now(timezone.utc) - last_dt) >= timedelta(minutes=cooldown_minutes)
+    except Exception:
+        return True
 
 PAGE_CSS = """
 <style>
@@ -119,23 +138,40 @@ selected_symbol, selected_provider = render_sidebar(
     default_symbol_override=qp_symbol,
 )
 
-# Cloud cold-start auto-bootstrap: if SQLite has no 1d bars yet, automatically pull real data once
-if repo.get_bars_df(selected_symbol, "1d").empty and not st.session_state.get(f"_bootstrapped_{selected_symbol}"):
-    st.session_state[f"_bootstrapped_{selected_symbol}"] = True
-    with st.spinner(f"首次启动正在自动拉取 {selected_symbol} 真实行情与中文新闻（约需 10~15 秒）..."):
-        sync_symbol_timeframes(
-            repo=repo,
-            config=config,
-            symbol=selected_symbol,
-            timeframes=SUPPORTED_TIMEFRAMES,
-            provider_override=selected_provider,
-        )
-        try:
-            if not cached_news(config.db_path, selected_symbol, limit=1):
-                items = fetch_news(selected_symbol, days=7, limit=10)
+# Auto-freshness sync with cooldown locks (works for both local & public read-only cloud visitors):
+# - Market bars: auto incremental sync if >= 30 minutes since last OK sync
+# - News (Tavily + Alpaca): auto fetch & translate if >= 2 hours since last fetch
+_now_utc = datetime.now(timezone.utc)
+_mkt_guard_key = f"_auto_mkt_checked_{selected_symbol}"
+_last_mkt_check = st.session_state.get(_mkt_guard_key)
+if _last_mkt_check is None or (_now_utc - _last_mkt_check) >= timedelta(minutes=5):
+    st.session_state[_mkt_guard_key] = _now_utc
+    last_ohlcv_utc = repo.get_last_sync_utc(selected_symbol, data_type="ohlcv")
+    if _is_stale(last_ohlcv_utc, MARKET_REFRESH_COOLDOWN_MIN):
+        with st.spinner(f"正在自动同步 {selected_symbol} 最新行情（每 {MARKET_REFRESH_COOLDOWN_MIN} 分钟自动保鲜）..."):
+            try:
+                sync_symbol_timeframes(
+                    repo=repo,
+                    config=config,
+                    symbol=selected_symbol,
+                    timeframes=SUPPORTED_TIMEFRAMES,
+                    provider_override=selected_provider,
+                )
+            except Exception:
+                pass
+
+_news_guard_key = f"_auto_news_checked_{selected_symbol}"
+_last_news_check = st.session_state.get(_news_guard_key)
+if _last_news_check is None or (_now_utc - _last_news_check) >= timedelta(minutes=10):
+    st.session_state[_news_guard_key] = _now_utc
+    last_news_utc = get_last_news_fetch_utc(config.db_path, selected_symbol)
+    if _is_stale(last_news_utc, NEWS_REFRESH_COOLDOWN_MIN):
+        with st.spinner(f"正在自动拉取 {selected_symbol} 最新突发新闻并翻译（每 2 小时自动保鲜）..."):
+            try:
+                items = fetch_news(selected_symbol, days=7, limit=15)
                 save_news(config.db_path, selected_symbol, items, translate=True)
-        except Exception:
-            pass
+            except Exception:
+                pass
 
 # Resolve symbol display name from SQLite
 sym_meta = next((s for s in repo.list_symbols(active_only=False) if s["symbol"] == selected_symbol), None)
@@ -150,13 +186,19 @@ mode_pill = (
     if read_only_visitor
     else '<span class="biz-pill biz-pill-accent">🔒 本地只读投研模式</span>'
 )
+# 行情延迟提示：Alpaca 免费档 SIP 截止 now-16min（见 src/providers/alpaca_market_data.py）
+data_lag_pill = (
+    '<span style="display:inline-block;margin-left:6px;padding:4px 10px;border-radius:999px;'
+    'background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;font-size:11px;font-weight:600;">'
+    '⏱ 行情延迟约 16 分钟（Alpaca SIP 免费档）</span>'
+)
 st.markdown(
     f'<div class="biz-banner">'
     f'<div>'
     f'<div class="biz-banner-title">股票研究 / 分析工作台 · {selected_symbol}</div>'
     f'<div class="biz-banner-sub">针对初级投资者掌握基本行情、技术分析和日常关注点练习</div>'
     f'</div>'
-    f'<div><span class="biz-pill">{selected_symbol} · {sym_exch}</span>{mode_pill}</div>'
+    f'<div><span class="biz-pill">{selected_symbol} · {sym_exch}</span>{data_lag_pill}{mode_pill}</div>'
     f'</div>',
     unsafe_allow_html=True,
 )
@@ -210,16 +252,17 @@ if not df_1d_raw.empty:
             f"RVOL {d_rvol:.2f}x" if d_rvol is not None else "日线量能",
             delta_color="off",
         )
+        # RSI / MACD 只给读数与计算口径，不下「超买/超卖/多头/空头」结论
         b5.metric(
             "RSI (14)",
             f"{d_rsi:.1f}" if d_rsi is not None else "N/A",
-            "超买区" if (d_rsi and d_rsi >= 70) else ("超卖区" if (d_rsi and d_rsi <= 30) else "中性区"),
+            "0–100 区间" if d_rsi is not None else "数据不足",
             delta_color="off",
         )
         b6.metric(
             "MACD 柱状图",
             f"{d_macd_hist:+.3f}" if d_macd_hist is not None else "N/A",
-            "多头 (DIF > DEA)" if d_macd_bull else "空头 (DIF ≤ DEA)",
+            "柱体 = DIF − DEA" if d_macd_hist is not None else "数据不足",
             delta_color="off",
         )
 else:
@@ -437,6 +480,7 @@ if report_meta:
         f"交易时段：{report_meta['session_label']}（{report_meta['session_hours']}）｜ "
         f"报告生成时间：{format_dual_tz(report_meta['generated_at_utc'])}"
     )
+footer_lines.append("<b>自动保鲜机制：</b>行情每 30 分钟自动增量同步、新闻（Tavily + Alpaca）每 2 小时自动刷新翻译，冷却期内直读本地缓存。")
 footer_lines.append("<b>免责声明：</b>本系统基于真实行情与确定性技术规则生成，仅用于个人美股研究与复盘辅助，不构成任何投资建议或自动交易指令。")
 
 st.markdown(
