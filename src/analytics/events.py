@@ -6,7 +6,12 @@ background, significance, stock-price transmission logic, and multi-scenario pla
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+_TZ_ET = ZoneInfo("America/New_York")
 
 EVENTS: list[dict] = [
     {
@@ -325,20 +330,80 @@ EVENTS: list[dict] = [
 ]
 
 
-def upcoming(as_of: str, days: int = 45, symbol: str | None = "TSLA") -> list[dict]:
-    """Events between as_of and as_of+days, soonest first."""
+# ---------------------------------------------------------------------------
+# 外部事件源：优先读 data/events.json，便于非程序员维护；任何异常回退内置 EVENTS
+# ---------------------------------------------------------------------------
+_JSON_PATH = Path(__file__).resolve().parents[2] / "data" / "events.json"
+
+_REQUIRED_KEYS = ("date", "symbol", "importance", "title", "note")
+
+
+def _load_events() -> list[dict]:
+    """读取外部 JSON 事件表；文件缺失、格式错误或字段不全时回退到内置 EVENTS，保证页面不崩。"""
     try:
-        base = datetime.strptime(as_of[:10], "%Y-%m-%d")
+        with _JSON_PATH.open(encoding="utf-8") as fh:
+            payload = json.load(fh)
+        raw = payload.get("events") if isinstance(payload, dict) else payload
+        if not isinstance(raw, list) or not raw:
+            return EVENTS
+        events = [
+            item
+            for item in raw
+            if isinstance(item, dict) and all(key in item for key in _REQUIRED_KEYS)
+        ]
+        return events or EVENTS
+    except Exception:
+        return EVENTS
+
+
+_EVENTS: list[dict] = _load_events()
+
+
+def _is_event_already_passed(event_date: datetime.date, title: str, now_et: datetime) -> bool:
+    """Return True if an event has already passed relative to current US Eastern Time."""
+    today_et = now_et.date()
+    if event_date < today_et:
+        return True
+    if event_date == today_et:
+        # Pre-market events (e.g. 08:30 ET CPI / NFP) are past after 09:00 ET
+        if any(tok in title for tok in ("08:30", "盘前")) and now_et.hour >= 9:
+            return True
+        # Regular/same-day events are past once regular market closes at 16:00 ET
+        if now_et.hour >= 16:
+            return True
+    return False
+
+
+def upcoming(
+    as_of: str,
+    days: int = 45,
+    symbol: str | None = "TSLA",
+    exclude_past_realtime: bool = True,
+) -> list[dict]:
+    """Return strictly upcoming events after closed report date `as_of` (and not yet passed in real ET time)."""
+    try:
+        base = datetime.strptime(as_of[:10], "%Y-%m-%d").date()
     except ValueError:
         return []
+
+    now_et = datetime.now(_TZ_ET)
+    ref_date = max(base, now_et.date()) if exclude_past_realtime else base
+
     out = []
-    for e in EVENTS:
+    for e in _load_events():
         try:
-            d = datetime.strptime(e["date"], "%Y-%m-%d")
+            d = datetime.strptime(e["date"], "%Y-%m-%d").date()
         except ValueError:
             continue
-        delta = (d - base).days
-        if 0 <= delta <= days and (symbol is None or e["symbol"] in (symbol, "MACRO")):
+        # Strictly future relative to closed trading date `base` (delta >= 1)
+        if d <= base:
+            continue
+        if exclude_past_realtime and _is_event_already_passed(d, e.get("title", ""), now_et):
+            continue
+        delta = (d - ref_date).days
+        if delta < 0 or delta > days:
+            continue
+        if symbol is None or e["symbol"] in (symbol, "MACRO"):
             item = dict(e)
             item["days_until"] = delta
             out.append(item)

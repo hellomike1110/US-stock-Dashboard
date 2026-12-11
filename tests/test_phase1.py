@@ -188,3 +188,15 @@ def test_extended_hours_and_optional_subplots(tmp_path: Path) -> None:
     assert len(hl_traces[0].x) == 3  # 盘前 / 盘中 / 盘后 each gets an H marker
     assert len(hl_traces[1].x) == 3  # 盘前 / 盘中 / 盘后 each gets an L marker
 
+
+def test_upcoming_events_excludes_closed_day_and_past() -> None:
+    from src.analytics.events import upcoming
+
+    evs = upcoming("2026-12-10", days=90, symbol="TSLA")
+    dates = [e["date"] for e in evs]
+    assert "2026-12-03" not in dates
+    assert "2026-12-10" not in dates
+    assert "2026-12-15" in dates
+    assert evs[0]["date"] == "2026-12-15"
+    assert evs[0]["importance"] == 5
+
